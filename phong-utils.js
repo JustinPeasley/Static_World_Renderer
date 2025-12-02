@@ -30,7 +30,7 @@ function computeNormal(a, b, c) {
     return normalize(crossProd(u, v));
 }
 
-//add a traingle and its nomral vector then push it to the buffer
+//add a traingle and its normal vector then push it to the buffer
 function pushTriangle(pointsArray, normalsArray, a, b, c) {
     pointsArray.push(a, b, c);
     const normal = computeNormal(a, b, c);
