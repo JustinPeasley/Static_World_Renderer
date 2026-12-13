@@ -21,11 +21,12 @@ var worldElapsed = 0;
 
 //Camera variables
 var near = 0.1;
-var far = 100.0;  //replace back to 30
+var far = 2000.0; // Include the distant ocean; the sky is drawn at far depth.
 var fovy = 70.0;  // Field-of-view in Y direction angle (in degrees)
 var aspect;       // Viewport aspect ratio
 var mvMatrix, pMatrix;
 var modelView, projection;
+var renderMode;
 var eye;
 const lightSource = vec3(0, 1.5, 0);
 var eye = vec3(1, 0, 1);
@@ -48,6 +49,7 @@ const waterShiny = 35;
 
 //Skybox Variable
 var skyboxVertexCount = 0; // Measured when the skybox geometry is generated.
+const distantOceanVertexCount = 6;
 
 /**
  * Function that calculates a mesh for the sea and displays it. Uses the sinCounter variable to create movement.
@@ -359,6 +361,7 @@ function generateStaticWorld() {
 
     generateSkybox();
     skyboxVertexCount = pointsArray.length;
+    generateDistantOcean();
     displayLand();        // Triangulates and colors the land
     populateMeshes();
     displayMeshes();      // Builds all tree, rock, and grass geometry
@@ -379,6 +382,7 @@ window.onload = function init() {
     //  Load shaders and initialize attribute buffers
     var program = initShaders( gl, "vertex-shader", "fragment-shader" );
     gl.useProgram( program );
+    renderMode = gl.getUniformLocation(program, "renderMode");
 
     // Keep the same four GPU buffers for the lifetime of the renderer.
     const attributes = [
@@ -501,7 +505,7 @@ window.onload = function init() {
         eye = vec3(cameraX, cameraY, cameraZ);
         at = vec3(0, seaLevel + 1, 0);
 
-        // The skybox, land and vegetation stay in the static prefix.
+        // The sky, distant ocean, land and vegetation stay in the static prefix.
         pointsArray.length = staticVertexCount;
         colorsArray.length = staticVertexCount;
         normalsArray.length = staticVertexCount;
@@ -555,7 +559,7 @@ window.onload = function init() {
         gl.uniform4fv(gl.getUniformLocation(program, "diffuseProduct"), flatten(vec4(1.5, 1.5, 1.5, 1.0)));
         gl.uniform4fv(gl.getUniformLocation(program, "specularProduct"), flatten(vec4(.7, .7, .7, 1.0)));
         gl.uniform4fv(gl.getUniformLocation(program, "lightPosition"), flatten(lightEye));
-        gl.uniform3fv(gl.getUniformLocation(program, "eyePosition"), flatten(vec3(0, 0, 0))); // origin in eye space
+        gl.uniform3fv(gl.getUniformLocation(program, "eyePosition"), flatten(eye)); // world space for ocean haze
         modelView = gl.getUniformLocation( program, "modelView" );
         projection = gl.getUniformLocation( program, "projection" );
         render();
@@ -582,18 +586,27 @@ var render = function() {
     gl.uniformMatrix4fv(modelView, false, flatten(mvMatrix));
     gl.uniformMatrix4fv(projection, false, flatten(pMatrix));
 
-    // Skybox first (no depth writes)
+    // Infinite sky: rotation only, no lighting or depth writes.
+    gl.uniform1i(renderMode, 1);
+    gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.drawArrays(gl.TRIANGLES, 0, skyboxVertexCount);
     gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+
+    // Static ocean under the local waves, fading into the sky at the horizon.
+    gl.uniform1i(renderMode, 2);
+    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount, distantOceanVertexCount);
+    gl.uniform1i(renderMode, 0);
 
     // Sea
     gl.drawArrays(gl.TRIANGLES, staticVertexCount, seaVertexCount);
 
     // Land
-    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount, landVertexCount);
+    const landStart = skyboxVertexCount + distantOceanVertexCount;
+    gl.drawArrays(gl.TRIANGLES, landStart, landVertexCount);
 
     //Meshes, done last so we can directly use the vertex count
-    let verteciesUsed = skyboxVertexCount + landVertexCount;
+    let verteciesUsed = landStart + landVertexCount;
     gl.drawArrays(gl.TRIANGLES, verteciesUsed, staticVertexCount - verteciesUsed);
 }
