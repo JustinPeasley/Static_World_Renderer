@@ -1,65 +1,42 @@
-/**
- * simple skybox creation allows for phong lighting (scaled phong lighting down alot in HTML to prevent blowing out the skybox)
- * @author Justin Peasley
- */
 "use strict";
 
-function generateSkybox(size = mapSize - 0.1, shininess = 10) {
-    const skyColors = {
-        bottom: vec4(0.3, 0.5, 0.7, 1.0),  // medium blue
-        top:    vec4(0.5, 0.8, 1.0, 1.0)   // rich light blue
-    };
-
+/**
+ * A static direction cube; the sky shader ignores camera translation.
+ * Original skybox by Justin Peasley.
+ */
+function generateSkybox() {
     const vertices = [
-        [-1, -1,  1], [1, -1,  1], [1,  1,  1], [-1,  1,  1], // front
-        [-1, -1, -1], [-1,  1, -1], [1,  1, -1], [1, -1, -1], // back
-        [-1,  1, -1], [-1,  1,  1], [1,  1,  1], [1,  1, -1], // top
-        [-1, -1, -1], [1, -1, -1], [1, -1,  1], [-1, -1,  1], // bottom
-        [1, -1, -1], [1,  1, -1], [1,  1,  1], [1, -1,  1],   // right
-        [-1, -1, -1], [-1, -1,  1], [-1,  1,  1], [-1,  1, -1] // left
+        [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+        [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]
     ];
-
-    const faceNormals = [
-        [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0]
-    ];
-
     const faces = [
-        [0, 1, 2, 0, 2, 3],      // front
-        [4, 5, 6, 4, 6, 7],      // back
-        [8, 9,10, 8,10,11],      // top       
-        //[12,13,14,12,14,15],     // bottom //With an automatic camera, this will never been seen and thus can be omitted from the render
-        [16,17,18,16,18,19],     // right
-        [20,21,22,20,22,23]      // left
+        [0, 1, 2, 0, 2, 3], [4, 7, 6, 4, 6, 5],
+        [3, 2, 6, 3, 6, 7], [0, 4, 5, 0, 5, 1],
+        [1, 5, 6, 1, 6, 2], [0, 3, 7, 0, 7, 4]
     ];
-
-    
-    for (let i = 0; i < faces.length; i++) {
-        const normal = faceNormals[i];
-        const isTop = i === 2;
-        const isBottom = i === 3;
-
-        for (let j = 0; j < faces[i].length; j++) {
-            const idx = faces[i][j];
-            const pos = vertices[idx];
-
-            const x = pos[0] * size;
-            const y = pos[1] * size * 2;
-            const z = pos[2] * size;
-
-            const vertex = vec3(x, y, z);
-            const normalVec = negate(vec3(normal[0], normal[1], normal[2])); // flip inward
-
-            // Interpolate color vertically based on Y
-            let t = (y / (size * 2)) + 0.5; // remap Y from [-size, size] to [0,1]
-            const r = (1 - t) * skyColors.bottom[0] + t * skyColors.top[0];
-            const g = (1 - t) * skyColors.bottom[1] + t * skyColors.top[1];
-            const b = (1 - t) * skyColors.bottom[2] + t * skyColors.top[2];
-            const color = vec4(r, g, b, 1.0);
-
-            pointsArray.push(vertex);
-            normalsArray.push(normalVec);
-            colorsArray.push(color);
-            shineArray.push(shininess);
+    for (const face of faces) {
+        for (const index of face) {
+            pointsArray.push(vec3(vertices[index]));
+            normalsArray.push(vec3(0, 1, 0));
+            colorsArray.push(vec4(1, 1, 1, 1));
+            shineArray.push(0);
         }
+    }
+}
+
+/** Flat distant water under the detailed waves; rebuilt only with the world. */
+function generateDistantOcean() {
+    const extent = 1000;
+    // Stay below even the lowest animated wave to avoid overlapping surfaces.
+    const height = seaLevel - waveScale - seaBumpOffset - 0.001;
+    const corners = [
+        vec3(-extent, height, -extent), vec3(extent, height, -extent),
+        vec3(extent, height, extent), vec3(-extent, height, extent)
+    ];
+    for (const index of [0, 2, 1, 0, 3, 2]) {
+        pointsArray.push(corners[index]);
+        normalsArray.push(vec3(0, 1, 0));
+        colorsArray.push(vec4(0.05, 0.05, 0.5, 1));
+        shineArray.push(waterShiny);
     }
 }

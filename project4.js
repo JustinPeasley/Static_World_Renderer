@@ -10,26 +10,29 @@ var shineArray = [];
 
 //Used for spliting static and dynamic vertex (Saves recomputing static variables drastically improves performance)
 var staticVertexCount; 
+var staticGeometryDirty = true;
 
 //Animation variables
-const frameCount = 20; //60 total frames in the animation, 3 frames per second
-const animationInterval = (1000) / frameCount;   //Divide 10 seconds by frame count
-var frame = 0;
+const wavePeriodSeconds = 3; // Longer periods make the waves move more slowly.
+const maxDeltaSeconds = 0.1; // Avoid large jumps after a stall or a hidden tab.
+var previousFrameTime = null;
+var animationTime = 0;
+var worldElapsed = 0;
 
 //Camera variables
 var near = 0.1;
-var far = 100.0;  //replace back to 30
+var far = 2000.0; // Include the distant ocean; the sky is drawn at far depth.
 var fovy = 70.0;  // Field-of-view in Y direction angle (in degrees)
 var aspect;       // Viewport aspect ratio
 var mvMatrix, pMatrix;
 var modelView, projection;
+var renderMode;
 var eye;
 const lightSource = vec3(0, 1.5, 0);
 var eye = vec3(1, 0, 1);
 var at = vec3(0, 1, 0);
 const up = vec3(0.0, 1.0, 0.0);
-var cameraCounter = 0;
-const cameraSpeed = 10;      //Higher = slower rotation
+const cameraSpeed = 10;      // Seconds per camera orbit; higher = slower rotation.
 
 //Global generation variables
 var mapSize = 4;  //How large the map is on x-y scale
@@ -38,14 +41,15 @@ var mapSize = 4;  //How large the map is on x-y scale
 //Water moves in direction of X
 const waterGridSize = 11 * mapSize;   //How many points will cover one side of the grid. More points = higher definition
 var seaLevel = -1.6;       //How low the sea is placed in the box.
-var sinCounter = 0;         //This goes up every frame of the animation, resets at 2Pi
+var sinCounter = 0;         // Wave phase in radians, derived from elapsed time.
 var seaVertexCount = 0;   //This is calculated within generateSea
 const seaBumpOffset = 0.005; //How much the points vary with noise
 const waveScale = 0.02;     //How high the waves go
 const waterShiny = 35;
 
 //Skybox Variable
-const skyboxVertexCount = 36; // 6 faces * 2 triangles * 3 vertices
+var skyboxVertexCount = 0; // Measured when the skybox geometry is generated.
+const distantOceanVertexCount = 6;
 
 /**
  * Function that calculates a mesh for the sea and displays it. Uses the sinCounter variable to create movement.
@@ -355,11 +359,15 @@ function generateStaticWorld() {
     normalsArray = [];
     shineArray = [];
 
+    generateSkybox();
+    skyboxVertexCount = pointsArray.length;
+    generateDistantOcean();
     displayLand();        // Triangulates and colors the land
     populateMeshes();
     displayMeshes();      // Builds all tree, rock, and grass geometry
 
-    staticVertexCount = pointsArray.length
+    staticVertexCount = pointsArray.length;
+    staticGeometryDirty = true;
 }
 
 window.onload = function init() {
@@ -374,6 +382,23 @@ window.onload = function init() {
     //  Load shaders and initialize attribute buffers
     var program = initShaders( gl, "vertex-shader", "fragment-shader" );
     gl.useProgram( program );
+    renderMode = gl.getUniformLocation(program, "renderMode");
+
+    // Keep the same four GPU buffers for the lifetime of the renderer.
+    const attributes = [
+        { name: "vColor", size: 4 },
+        { name: "vPosition", size: 3 },
+        { name: "vShininess", size: 1 },
+        { name: "vNormal", size: 3 }
+    ];
+    for (const attribute of attributes) {
+        attribute.buffer = gl.createBuffer();
+        attribute.capacityBytes = 0;
+        gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
+        const location = gl.getAttribLocation(program, attribute.name);
+        gl.vertexAttribPointer(location, attribute.size, gl.FLOAT, false, 0, 0);
+        gl.enableVertexAttribArray(location);
+    }
 
     /**
         Keyboard controls for camera movement and sea level control. Depreciated, but may create a "mode" function later.
@@ -443,96 +468,88 @@ window.onload = function init() {
     })
 
     /**
-        Timer for sea animation and automated camera movements
+        Display-synchronized sea animation and automated camera movements
         @author Justin Aul
     */
-    function timer() {
-        setTimeout(function () {
-            //Manage incremental variables
-            sinCounter = ((Math.PI * 2) / frameCount) * frame;  //For wave animation
-            var cameraAngle = ((Math.PI * 2) / (cameraSpeed * frameCount)) * cameraCounter;
-            
-            //Manage camera, flies around the map in a circle
-            const cameraRadius = mapSize - 0.1;   //How far the camera is from the center
-            let cameraX = cameraRadius * Math.sin(cameraAngle);
-            let cameraZ = cameraRadius * Math.cos(cameraAngle);
+    function animate(timestamp) {
+        const deltaSeconds = previousFrameTime === null ? 0 :
+            Math.min((timestamp - previousFrameTime) / 1000, maxDeltaSeconds);
+        previousFrameTime = timestamp;
+        animationTime = (animationTime + deltaSeconds) % wavePeriodSeconds;
+        worldElapsed += deltaSeconds;
 
-            //Check the position of the ground, and set the cameraY a set distance from it.
-            //The range of cameraX = cameraRadius * Math.sin(cameraAngle) is -cameraRadius to cameraRadius.
-            //Convert the position from this range to the range of 0 to gridSize
-            //4 is the map size
-            let gridIndexX = Math.floor(((cameraX + mapSize) / (mapSize * 2)) * landGridSize);
-            let gridIndexZ = Math.floor(((cameraZ + mapSize) / (mapSize * 2)) * landGridSize);
-            let groundY = landMeshX[gridIndexX][gridIndexZ][1]
-            var cameraY = Math.max(groundY,seaLevel) + 0.7;
+        // Regenerate after two orbits, independent of the display refresh rate.
+        if (worldElapsed >= 2 * cameraSpeed) {
+            worldElapsed %= 2 * cameraSpeed;
+            generateLand();
+            generateStaticWorld();
+        }
 
-            eye = vec3(cameraX, cameraY, cameraZ);
-            at = vec3(0, seaLevel + 1, 0);
+        sinCounter = (Math.PI * 2 * animationTime) / wavePeriodSeconds;
+        var cameraAngle = (Math.PI * 2 * worldElapsed) / cameraSpeed;
 
-            // Clear all arrays to prevent slow down
-            // Preserve static data; clear only the dynamic part (sea + skybox)
-            pointsArray.splice(staticVertexCount);
-            colorsArray.splice(staticVertexCount);
-            normalsArray.splice(staticVertexCount);
-            shineArray.splice(staticVertexCount);
+        //Manage camera, flies around the map in a circle
+        const cameraRadius = mapSize - 0.1;   //How far the camera is from the center
+        let cameraX = cameraRadius * Math.sin(cameraAngle);
+        let cameraZ = cameraRadius * Math.cos(cameraAngle);
 
+        //Check the position of the ground, and set the cameraY a set distance from it.
+        //The range of cameraX = cameraRadius * Math.sin(cameraAngle) is -cameraRadius to cameraRadius.
+        //Convert the position from this range to the range of 0 to gridSize
+        //4 is the map size
+        let gridIndexX = Math.floor(((cameraX + mapSize) / (mapSize * 2)) * landGridSize);
+        let gridIndexZ = Math.floor(((cameraZ + mapSize) / (mapSize * 2)) * landGridSize);
+        let groundY = landMeshX[gridIndexX][gridIndexZ][1]
+        var cameraY = Math.max(groundY,seaLevel) + 0.7;
 
-            generateSkybox();  // still camera-relative
-            generateSea();     // dynamic only
+        eye = vec3(cameraX, cameraY, cameraZ);
+        at = vec3(0, seaLevel + 1, 0);
 
-            handleRendering();
-    
-            cameraCounter++;
-            frame++;
-            if (frame >= frameCount) {frame = 0;}
-            //Once the camera has rotated twice, regenerage the map
-            if (cameraCounter >= 2 * cameraSpeed * frameCount) {
-                generateLand();
-                generateStaticWorld();
-                cameraCounter = 0;
-            }
-            timer();
-        }, animationInterval);
+        // The sky, distant ocean, land and vegetation stay in the static prefix.
+        pointsArray.length = staticVertexCount;
+        colorsArray.length = staticVertexCount;
+        normalsArray.length = staticVertexCount;
+        shineArray.length = staticVertexCount;
+
+        generateSea();     // dynamic only
+
+        handleRendering();
+
+        requestAnimationFrame(animate);
     }
 
-    /** Function that handles the consolidation of phong model variables
+    // Resume from the same animation position when returning to the tab.
+    document.addEventListener('visibilitychange', () => {
+        previousFrameTime = null;
+    });
+
+    /** Updates persistent vertex buffers and the Phong lighting uniforms.
      * @author Justin Peasley
      */
     function handleRendering() {
-        //color buffer
-        var cBuffer = gl.createBuffer();
-        gl.bindBuffer( gl.ARRAY_BUFFER, cBuffer );
-        gl.bufferData( gl.ARRAY_BUFFER, flatten(colorsArray), gl.STATIC_DRAW );
-        
-        var vColor = gl.getAttribLocation( program, "vColor" );
-        gl.vertexAttribPointer( vColor, 4, gl.FLOAT, false, 0, 0 );
-        gl.enableVertexAttribArray( vColor);
+        const arrays = [colorsArray, pointsArray, shineArray, normalsArray];
+        // Reserve room for all water tiles, even when shoreline culling changes.
+        const maxSeaVertices = (waterGridSize - 1) * (waterGridSize - 1) * 6;
+        for (let i = 0; i < attributes.length; i++) {
+            const attribute = attributes[i];
+            const bytesPerVertex = attribute.size * Float32Array.BYTES_PER_ELEMENT;
+            const requiredBytes = (staticVertexCount + maxSeaVertices) * bytesPerVertex;
+            gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
 
-        
-        var vBuffer = gl.createBuffer();
-        gl.bindBuffer( gl.ARRAY_BUFFER, vBuffer );
-        gl.bufferData( gl.ARRAY_BUFFER, flatten(pointsArray), gl.STATIC_DRAW );
+            const resized = requiredBytes > attribute.capacityBytes;
+            if (resized) {
+                attribute.capacityBytes = Math.max(requiredBytes, attribute.capacityBytes * 2);
+                gl.bufferData(gl.ARRAY_BUFFER, attribute.capacityBytes, gl.DYNAMIC_DRAW);
+            }
 
-        var vPosition = gl.getAttribLocation( program, "vPosition" );
-        gl.vertexAttribPointer( vPosition, 3, gl.FLOAT, false, 0, 0 );
-        gl.enableVertexAttribArray( vPosition );
-
-        //Shineness buffer
-        var sBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, sBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, flatten(shineArray), gl.STATIC_DRAW);
-
-        var vShininess = gl.getAttribLocation(program, "vShininess");
-        gl.vertexAttribPointer(vShininess, 1, gl.FLOAT, false, 0, 0);
-        gl.enableVertexAttribArray(vShininess);
-
-        // Normal buffer
-        var nBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, nBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, flatten(normalsArray), gl.STATIC_DRAW);
-        var vNormal = gl.getAttribLocation(program, "vNormal");
-        gl.vertexAttribPointer(vNormal, 3, gl.FLOAT, false, 0, 0);
-        gl.enableVertexAttribArray(vNormal);
+            // A new world (or new storage) needs the static prefix uploaded too.
+            const firstVertex = staticGeometryDirty || resized ? 0 : staticVertexCount;
+            if (arrays[i].length > firstVertex) {
+                const data = firstVertex === 0 ? arrays[i] : arrays[i].slice(firstVertex);
+                gl.bufferSubData(gl.ARRAY_BUFFER, firstVertex * bytesPerVertex, flatten(data));
+            }
+        }
+        staticGeometryDirty = false;
 
         mvMatrix = lookAt(eye, at, up);
         let lightEye = mult(mvMatrix, vec4(lightSource, 1.0));
@@ -542,7 +559,7 @@ window.onload = function init() {
         gl.uniform4fv(gl.getUniformLocation(program, "diffuseProduct"), flatten(vec4(1.5, 1.5, 1.5, 1.0)));
         gl.uniform4fv(gl.getUniformLocation(program, "specularProduct"), flatten(vec4(.7, .7, .7, 1.0)));
         gl.uniform4fv(gl.getUniformLocation(program, "lightPosition"), flatten(lightEye));
-        gl.uniform3fv(gl.getUniformLocation(program, "eyePosition"), flatten(vec3(0, 0, 0))); // origin in eye space
+        gl.uniform3fv(gl.getUniformLocation(program, "eyePosition"), flatten(eye)); // world space for ocean haze
         modelView = gl.getUniformLocation( program, "modelView" );
         projection = gl.getUniformLocation( program, "projection" );
         render();
@@ -553,16 +570,13 @@ window.onload = function init() {
     shineArray = [];
 
     //Initial cycle start-up
-    generateSkybox();
     generateLand();       // Creates the heightmap + stores landMeshX
     generateStaticWorld();
-
-    staticVertexCount = pointsArray.length;  // Save static geometry size
 
     generateSea();
 
     handleRendering();
-    timer();
+    requestAnimationFrame(animate);
 }
 
 var render = function() {
@@ -572,18 +586,27 @@ var render = function() {
     gl.uniformMatrix4fv(modelView, false, flatten(mvMatrix));
     gl.uniformMatrix4fv(projection, false, flatten(pMatrix));
 
-    // Skybox first (no depth writes)
+    // Infinite sky: rotation only, no lighting or depth writes.
+    gl.uniform1i(renderMode, 1);
+    gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.drawArrays(gl.TRIANGLES, 0, skyboxVertexCount);
     gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+
+    // Static ocean under the local waves, fading into the sky at the horizon.
+    gl.uniform1i(renderMode, 2);
+    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount, distantOceanVertexCount);
+    gl.uniform1i(renderMode, 0);
 
     // Sea
-    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount, seaVertexCount);
+    gl.drawArrays(gl.TRIANGLES, staticVertexCount, seaVertexCount);
 
     // Land
-    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount + seaVertexCount, landVertexCount);
+    const landStart = skyboxVertexCount + distantOceanVertexCount;
+    gl.drawArrays(gl.TRIANGLES, landStart, landVertexCount);
 
     //Meshes, done last so we can directly use the vertex count
-    let verteciesUsed = skyboxVertexCount + seaVertexCount + landVertexCount;
-    gl.drawArrays(gl.TRIANGLES, verteciesUsed, pointsArray.length - verteciesUsed);
+    let verteciesUsed = landStart + landVertexCount;
+    gl.drawArrays(gl.TRIANGLES, verteciesUsed, staticVertexCount - verteciesUsed);
 }
