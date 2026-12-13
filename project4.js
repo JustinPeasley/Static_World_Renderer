@@ -12,9 +12,11 @@ var shineArray = [];
 var staticVertexCount; 
 
 //Animation variables
-const frameCount = 20; //60 total frames in the animation, 3 frames per second
-const animationInterval = (1000) / frameCount;   //Divide 10 seconds by frame count
-var frame = 0;
+const wavePeriodSeconds = 3; // Longer periods make the waves move more slowly.
+const maxDeltaSeconds = 0.1; // Avoid large jumps after a stall or a hidden tab.
+var previousFrameTime = null;
+var animationTime = 0;
+var worldElapsed = 0;
 
 //Camera variables
 var near = 0.1;
@@ -28,8 +30,7 @@ const lightSource = vec3(0, 1.5, 0);
 var eye = vec3(1, 0, 1);
 var at = vec3(0, 1, 0);
 const up = vec3(0.0, 1.0, 0.0);
-var cameraCounter = 0;
-const cameraSpeed = 10;      //Higher = slower rotation
+const cameraSpeed = 10;      // Seconds per camera orbit; higher = slower rotation.
 
 //Global generation variables
 var mapSize = 4;  //How large the map is on x-y scale
@@ -38,7 +39,7 @@ var mapSize = 4;  //How large the map is on x-y scale
 //Water moves in direction of X
 const waterGridSize = 11 * mapSize;   //How many points will cover one side of the grid. More points = higher definition
 var seaLevel = -1.6;       //How low the sea is placed in the box.
-var sinCounter = 0;         //This goes up every frame of the animation, resets at 2Pi
+var sinCounter = 0;         // Wave phase in radians, derived from elapsed time.
 var seaVertexCount = 0;   //This is calculated within generateSea
 const seaBumpOffset = 0.005; //How much the points vary with noise
 const waveScale = 0.02;     //How high the waves go
@@ -443,57 +444,63 @@ window.onload = function init() {
     })
 
     /**
-        Timer for sea animation and automated camera movements
+        Display-synchronized sea animation and automated camera movements
         @author Justin Aul
     */
-    function timer() {
-        setTimeout(function () {
-            //Manage incremental variables
-            sinCounter = ((Math.PI * 2) / frameCount) * frame;  //For wave animation
-            var cameraAngle = ((Math.PI * 2) / (cameraSpeed * frameCount)) * cameraCounter;
-            
-            //Manage camera, flies around the map in a circle
-            const cameraRadius = mapSize - 0.1;   //How far the camera is from the center
-            let cameraX = cameraRadius * Math.sin(cameraAngle);
-            let cameraZ = cameraRadius * Math.cos(cameraAngle);
+    function animate(timestamp) {
+        const deltaSeconds = previousFrameTime === null ? 0 :
+            Math.min((timestamp - previousFrameTime) / 1000, maxDeltaSeconds);
+        previousFrameTime = timestamp;
+        animationTime = (animationTime + deltaSeconds) % wavePeriodSeconds;
+        worldElapsed += deltaSeconds;
 
-            //Check the position of the ground, and set the cameraY a set distance from it.
-            //The range of cameraX = cameraRadius * Math.sin(cameraAngle) is -cameraRadius to cameraRadius.
-            //Convert the position from this range to the range of 0 to gridSize
-            //4 is the map size
-            let gridIndexX = Math.floor(((cameraX + mapSize) / (mapSize * 2)) * landGridSize);
-            let gridIndexZ = Math.floor(((cameraZ + mapSize) / (mapSize * 2)) * landGridSize);
-            let groundY = landMeshX[gridIndexX][gridIndexZ][1]
-            var cameraY = Math.max(groundY,seaLevel) + 0.7;
+        // Regenerate after two orbits, independent of the display refresh rate.
+        if (worldElapsed >= 2 * cameraSpeed) {
+            worldElapsed %= 2 * cameraSpeed;
+            generateLand();
+            generateStaticWorld();
+        }
 
-            eye = vec3(cameraX, cameraY, cameraZ);
-            at = vec3(0, seaLevel + 1, 0);
+        sinCounter = (Math.PI * 2 * animationTime) / wavePeriodSeconds;
+        var cameraAngle = (Math.PI * 2 * worldElapsed) / cameraSpeed;
 
-            // Clear all arrays to prevent slow down
-            // Preserve static data; clear only the dynamic part (sea + skybox)
-            pointsArray.splice(staticVertexCount);
-            colorsArray.splice(staticVertexCount);
-            normalsArray.splice(staticVertexCount);
-            shineArray.splice(staticVertexCount);
+        //Manage camera, flies around the map in a circle
+        const cameraRadius = mapSize - 0.1;   //How far the camera is from the center
+        let cameraX = cameraRadius * Math.sin(cameraAngle);
+        let cameraZ = cameraRadius * Math.cos(cameraAngle);
+
+        //Check the position of the ground, and set the cameraY a set distance from it.
+        //The range of cameraX = cameraRadius * Math.sin(cameraAngle) is -cameraRadius to cameraRadius.
+        //Convert the position from this range to the range of 0 to gridSize
+        //4 is the map size
+        let gridIndexX = Math.floor(((cameraX + mapSize) / (mapSize * 2)) * landGridSize);
+        let gridIndexZ = Math.floor(((cameraZ + mapSize) / (mapSize * 2)) * landGridSize);
+        let groundY = landMeshX[gridIndexX][gridIndexZ][1]
+        var cameraY = Math.max(groundY,seaLevel) + 0.7;
+
+        eye = vec3(cameraX, cameraY, cameraZ);
+        at = vec3(0, seaLevel + 1, 0);
+
+        // Clear all arrays to prevent slow down
+        // Preserve static data; clear only the dynamic part (sea + skybox)
+        pointsArray.splice(staticVertexCount);
+        colorsArray.splice(staticVertexCount);
+        normalsArray.splice(staticVertexCount);
+        shineArray.splice(staticVertexCount);
 
 
-            generateSkybox();  // still camera-relative
-            generateSea();     // dynamic only
+        generateSkybox();  // still camera-relative
+        generateSea();     // dynamic only
 
-            handleRendering();
-    
-            cameraCounter++;
-            frame++;
-            if (frame >= frameCount) {frame = 0;}
-            //Once the camera has rotated twice, regenerage the map
-            if (cameraCounter >= 2 * cameraSpeed * frameCount) {
-                generateLand();
-                generateStaticWorld();
-                cameraCounter = 0;
-            }
-            timer();
-        }, animationInterval);
+        handleRendering();
+
+        requestAnimationFrame(animate);
     }
+
+    // Resume from the same animation position when returning to the tab.
+    document.addEventListener('visibilitychange', () => {
+        previousFrameTime = null;
+    });
 
     /** Function that handles the consolidation of phong model variables
      * @author Justin Peasley
@@ -562,7 +569,7 @@ window.onload = function init() {
     generateSea();
 
     handleRendering();
-    timer();
+    requestAnimationFrame(animate);
 }
 
 var render = function() {

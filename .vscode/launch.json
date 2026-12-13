@@ -1,0 +1,12 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "chrome",
+            "request": "launch",
+            "name": "Debug Static World Renderer",
+            "file": "${workspaceFolder}/project4.html",
+            "webRoot": "${workspaceFolder}"
+        }
+    ]
+}
