@@ -10,6 +10,7 @@ var shineArray = [];
 
 //Used for spliting static and dynamic vertex (Saves recomputing static variables drastically improves performance)
 var staticVertexCount; 
+var staticGeometryDirty = true;
 
 //Animation variables
 const wavePeriodSeconds = 3; // Longer periods make the waves move more slowly.
@@ -46,7 +47,7 @@ const waveScale = 0.02;     //How high the waves go
 const waterShiny = 35;
 
 //Skybox Variable
-const skyboxVertexCount = 36; // 6 faces * 2 triangles * 3 vertices
+var skyboxVertexCount = 0; // Measured when the skybox geometry is generated.
 
 /**
  * Function that calculates a mesh for the sea and displays it. Uses the sinCounter variable to create movement.
@@ -356,11 +357,14 @@ function generateStaticWorld() {
     normalsArray = [];
     shineArray = [];
 
+    generateSkybox();
+    skyboxVertexCount = pointsArray.length;
     displayLand();        // Triangulates and colors the land
     populateMeshes();
     displayMeshes();      // Builds all tree, rock, and grass geometry
 
-    staticVertexCount = pointsArray.length
+    staticVertexCount = pointsArray.length;
+    staticGeometryDirty = true;
 }
 
 window.onload = function init() {
@@ -375,6 +379,22 @@ window.onload = function init() {
     //  Load shaders and initialize attribute buffers
     var program = initShaders( gl, "vertex-shader", "fragment-shader" );
     gl.useProgram( program );
+
+    // Keep the same four GPU buffers for the lifetime of the renderer.
+    const attributes = [
+        { name: "vColor", size: 4 },
+        { name: "vPosition", size: 3 },
+        { name: "vShininess", size: 1 },
+        { name: "vNormal", size: 3 }
+    ];
+    for (const attribute of attributes) {
+        attribute.buffer = gl.createBuffer();
+        attribute.capacityBytes = 0;
+        gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
+        const location = gl.getAttribLocation(program, attribute.name);
+        gl.vertexAttribPointer(location, attribute.size, gl.FLOAT, false, 0, 0);
+        gl.enableVertexAttribArray(location);
+    }
 
     /**
         Keyboard controls for camera movement and sea level control. Depreciated, but may create a "mode" function later.
@@ -481,15 +501,12 @@ window.onload = function init() {
         eye = vec3(cameraX, cameraY, cameraZ);
         at = vec3(0, seaLevel + 1, 0);
 
-        // Clear all arrays to prevent slow down
-        // Preserve static data; clear only the dynamic part (sea + skybox)
-        pointsArray.splice(staticVertexCount);
-        colorsArray.splice(staticVertexCount);
-        normalsArray.splice(staticVertexCount);
-        shineArray.splice(staticVertexCount);
+        // The skybox, land and vegetation stay in the static prefix.
+        pointsArray.length = staticVertexCount;
+        colorsArray.length = staticVertexCount;
+        normalsArray.length = staticVertexCount;
+        shineArray.length = staticVertexCount;
 
-
-        generateSkybox();  // still camera-relative
         generateSea();     // dynamic only
 
         handleRendering();
@@ -502,44 +519,33 @@ window.onload = function init() {
         previousFrameTime = null;
     });
 
-    /** Function that handles the consolidation of phong model variables
+    /** Updates persistent vertex buffers and the Phong lighting uniforms.
      * @author Justin Peasley
      */
     function handleRendering() {
-        //color buffer
-        var cBuffer = gl.createBuffer();
-        gl.bindBuffer( gl.ARRAY_BUFFER, cBuffer );
-        gl.bufferData( gl.ARRAY_BUFFER, flatten(colorsArray), gl.STATIC_DRAW );
-        
-        var vColor = gl.getAttribLocation( program, "vColor" );
-        gl.vertexAttribPointer( vColor, 4, gl.FLOAT, false, 0, 0 );
-        gl.enableVertexAttribArray( vColor);
+        const arrays = [colorsArray, pointsArray, shineArray, normalsArray];
+        // Reserve room for all water tiles, even when shoreline culling changes.
+        const maxSeaVertices = (waterGridSize - 1) * (waterGridSize - 1) * 6;
+        for (let i = 0; i < attributes.length; i++) {
+            const attribute = attributes[i];
+            const bytesPerVertex = attribute.size * Float32Array.BYTES_PER_ELEMENT;
+            const requiredBytes = (staticVertexCount + maxSeaVertices) * bytesPerVertex;
+            gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
 
-        
-        var vBuffer = gl.createBuffer();
-        gl.bindBuffer( gl.ARRAY_BUFFER, vBuffer );
-        gl.bufferData( gl.ARRAY_BUFFER, flatten(pointsArray), gl.STATIC_DRAW );
+            const resized = requiredBytes > attribute.capacityBytes;
+            if (resized) {
+                attribute.capacityBytes = Math.max(requiredBytes, attribute.capacityBytes * 2);
+                gl.bufferData(gl.ARRAY_BUFFER, attribute.capacityBytes, gl.DYNAMIC_DRAW);
+            }
 
-        var vPosition = gl.getAttribLocation( program, "vPosition" );
-        gl.vertexAttribPointer( vPosition, 3, gl.FLOAT, false, 0, 0 );
-        gl.enableVertexAttribArray( vPosition );
-
-        //Shineness buffer
-        var sBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, sBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, flatten(shineArray), gl.STATIC_DRAW);
-
-        var vShininess = gl.getAttribLocation(program, "vShininess");
-        gl.vertexAttribPointer(vShininess, 1, gl.FLOAT, false, 0, 0);
-        gl.enableVertexAttribArray(vShininess);
-
-        // Normal buffer
-        var nBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, nBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, flatten(normalsArray), gl.STATIC_DRAW);
-        var vNormal = gl.getAttribLocation(program, "vNormal");
-        gl.vertexAttribPointer(vNormal, 3, gl.FLOAT, false, 0, 0);
-        gl.enableVertexAttribArray(vNormal);
+            // A new world (or new storage) needs the static prefix uploaded too.
+            const firstVertex = staticGeometryDirty || resized ? 0 : staticVertexCount;
+            if (arrays[i].length > firstVertex) {
+                const data = firstVertex === 0 ? arrays[i] : arrays[i].slice(firstVertex);
+                gl.bufferSubData(gl.ARRAY_BUFFER, firstVertex * bytesPerVertex, flatten(data));
+            }
+        }
+        staticGeometryDirty = false;
 
         mvMatrix = lookAt(eye, at, up);
         let lightEye = mult(mvMatrix, vec4(lightSource, 1.0));
@@ -560,11 +566,8 @@ window.onload = function init() {
     shineArray = [];
 
     //Initial cycle start-up
-    generateSkybox();
     generateLand();       // Creates the heightmap + stores landMeshX
     generateStaticWorld();
-
-    staticVertexCount = pointsArray.length;  // Save static geometry size
 
     generateSea();
 
@@ -585,12 +588,12 @@ var render = function() {
     gl.depthMask(true);
 
     // Sea
-    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount, seaVertexCount);
+    gl.drawArrays(gl.TRIANGLES, staticVertexCount, seaVertexCount);
 
     // Land
-    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount + seaVertexCount, landVertexCount);
+    gl.drawArrays(gl.TRIANGLES, skyboxVertexCount, landVertexCount);
 
     //Meshes, done last so we can directly use the vertex count
-    let verteciesUsed = skyboxVertexCount + seaVertexCount + landVertexCount;
-    gl.drawArrays(gl.TRIANGLES, verteciesUsed, pointsArray.length - verteciesUsed);
+    let verteciesUsed = skyboxVertexCount + landVertexCount;
+    gl.drawArrays(gl.TRIANGLES, verteciesUsed, staticVertexCount - verteciesUsed);
 }
